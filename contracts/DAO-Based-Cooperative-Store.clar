@@ -8,6 +8,15 @@
 (define-constant err-insufficient-votes (err u106))
 (define-constant err-product-not-found (err u107))
 
+(define-constant reputation-proposal-success u50)
+(define-constant reputation-proposal-fail u25)
+(define-constant reputation-vote-participation u5)
+(define-constant reputation-purchase-activity u10)
+(define-constant reputation-tier-bronze u100)
+(define-constant reputation-tier-silver u300)
+(define-constant reputation-tier-gold u600)
+(define-constant err-insufficient-reputation (err u108))
+
 (define-data-var next-proposal-id uint u0)
 (define-data-var next-product-id uint u0)
 (define-data-var membership-fee uint u1000000)
@@ -180,4 +189,110 @@
 
 (define-read-only (get-contract-balance)
   (stx-get-balance (as-contract tx-sender))
+)
+
+
+(define-map member-reputation principal uint)
+(define-map member-activity 
+  principal 
+  { 
+    proposals-created: uint,
+    votes-cast: uint,
+    purchases-made: uint,
+    last-active-block: uint
+  }
+)
+
+(define-public (update-reputation-vote (member principal))
+  (let ((current-rep (default-to u0 (map-get? member-reputation member)))
+        (activity (default-to { proposals-created: u0, votes-cast: u0, purchases-made: u0, last-active-block: u0 } 
+                               (map-get? member-activity member))))
+    (map-set member-reputation member (+ current-rep reputation-vote-participation))
+    (map-set member-activity member 
+      (merge activity { 
+        votes-cast: (+ (get votes-cast activity) u1),
+        last-active-block: stacks-block-height 
+      }))
+    (ok true)
+  )
+)
+
+(define-public (update-reputation-proposal (member principal) (success bool))
+  (let ((current-rep (default-to u0 (map-get? member-reputation member)))
+        (activity (default-to { proposals-created: u0, votes-cast: u0, purchases-made: u0, last-active-block: u0 } 
+                               (map-get? member-activity member)))
+        (rep-change (if success reputation-proposal-success reputation-proposal-fail)))
+    (map-set member-reputation member 
+      (if success 
+        (+ current-rep rep-change)
+        (if (>= current-rep rep-change) (- current-rep rep-change) u0)))
+    (map-set member-activity member 
+      (merge activity { 
+        proposals-created: (+ (get proposals-created activity) u1),
+        last-active-block: stacks-block-height 
+      }))
+    (ok true)
+  )
+)
+
+(define-public (update-reputation-purchase (member principal))
+  (let ((current-rep (default-to u0 (map-get? member-reputation member)))
+        (activity (default-to { proposals-created: u0, votes-cast: u0, purchases-made: u0, last-active-block: u0 } 
+                               (map-get? member-activity member))))
+    (map-set member-reputation member (+ current-rep reputation-purchase-activity))
+    (map-set member-activity member 
+      (merge activity { 
+        purchases-made: (+ (get purchases-made activity) u1),
+        last-active-block: stacks-block-height 
+      }))
+    (ok true)
+  )
+)
+
+(define-public (claim-reputation-reward)
+  (let ((caller tx-sender)
+        (reputation (default-to u0 (map-get? member-reputation caller)))
+        (reward-amount (get-reputation-reward reputation)))
+    (asserts! (default-to false (map-get? members caller)) err-not-member)
+    (asserts! (> reward-amount u0) err-insufficient-reputation)
+    (asserts! (>= (stx-get-balance (as-contract tx-sender)) reward-amount) err-insufficient-votes)
+    (try! (as-contract (stx-transfer? reward-amount tx-sender caller)))
+    (ok reward-amount)
+  )
+)
+
+(define-private (get-reputation-reward (reputation uint))
+  (if (>= reputation reputation-tier-gold)
+    u100000
+    (if (>= reputation reputation-tier-silver)
+      u50000
+      (if (>= reputation reputation-tier-bronze)
+        u25000
+        u0)))
+)
+
+(define-read-only (get-member-reputation (member principal))
+  (default-to u0 (map-get? member-reputation member))
+)
+
+(define-read-only (get-member-activity (member principal))
+  (map-get? member-activity member)
+)
+
+(define-read-only (get-reputation-tier (member principal))
+  (let ((reputation (get-member-reputation member)))
+    (if (>= reputation reputation-tier-gold) "gold"
+      (if (>= reputation reputation-tier-silver) "silver"
+        (if (>= reputation reputation-tier-bronze) "bronze" "none"))))
+)
+
+(define-read-only (calculate-member-score (member principal))
+  (let ((reputation (get-member-reputation member))
+        (activity (get-member-activity member)))
+    (match activity
+      some-activity (+ reputation 
+                      (* (get proposals-created some-activity) u10)
+                      (* (get votes-cast some-activity) u2)
+                      (get purchases-made some-activity))
+      reputation))
 )
