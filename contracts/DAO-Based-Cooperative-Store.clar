@@ -17,6 +17,10 @@
 (define-constant reputation-tier-gold u600)
 (define-constant err-insufficient-reputation (err u108))
 
+(define-constant err-cannot-delegate-self (err u109))
+(define-constant err-invalid-delegation (err u110))
+(define-constant delegation-limit u10)
+
 (define-data-var next-proposal-id uint u0)
 (define-data-var next-product-id uint u0)
 (define-data-var membership-fee uint u1000000)
@@ -295,4 +299,74 @@
                       (* (get votes-cast some-activity) u2)
                       (get purchases-made some-activity))
       reputation))
+)
+
+
+(define-map delegations 
+  principal 
+  { 
+    delegate-to: (optional principal),
+    delegation-count: uint,
+    delegated-by: (list 10 principal)
+  }
+)
+
+(define-public (delegate-vote (delegate-to principal))
+  (let (
+    (caller tx-sender)
+    (current-delegation (default-to { delegate-to: none, delegation-count: u0, delegated-by: (list) } 
+                                     (map-get? delegations caller)))
+    (delegate-info (default-to { delegate-to: none, delegation-count: u0, delegated-by: (list) }
+                                (map-get? delegations delegate-to)))
+  )
+    (asserts! (default-to false (map-get? members caller)) err-not-member)
+    (asserts! (default-to false (map-get? members delegate-to)) err-not-member)
+    (asserts! (not (is-eq caller delegate-to)) err-cannot-delegate-self)
+    (asserts! (< (len (get delegated-by delegate-info)) delegation-limit) err-invalid-delegation)
+    
+    (map-set delegations caller (merge current-delegation { delegate-to: (some delegate-to) }))
+    (map-set delegations delegate-to 
+      (merge delegate-info { 
+        delegation-count: (+ (get delegation-count delegate-info) u1),
+        delegated-by: (unwrap! (as-max-len? (append (get delegated-by delegate-info) caller) u10) err-invalid-delegation)
+      }))
+    (ok true)
+  )
+)
+
+(define-public (undelegate-vote)
+  (let (
+    (caller tx-sender)
+    (current-delegation (unwrap! (map-get? delegations caller) err-invalid-delegation))
+    (delegate-principal (unwrap! (get delegate-to current-delegation) err-invalid-delegation))
+    (delegate-info (unwrap! (map-get? delegations delegate-principal) err-invalid-delegation))
+  )
+    (asserts! (default-to false (map-get? members caller)) err-not-member)
+    
+    (map-set delegations caller (merge current-delegation { delegate-to: none }))
+    (map-set delegations delegate-principal 
+      (merge delegate-info { 
+        delegation-count: (if (> (get delegation-count delegate-info) u0) 
+                            (- (get delegation-count delegate-info) u1) 
+                            u0)
+      }))
+    (ok true)
+  )
+)
+
+(define-read-only (get-voting-power (member principal))
+  (let ((delegation-info (default-to { delegate-to: none, delegation-count: u0, delegated-by: (list) }
+                                      (map-get? delegations member))))
+    (+ u1 (get delegation-count delegation-info)))
+)
+
+(define-read-only (get-delegation-info (member principal))
+  (map-get? delegations member)
+)
+
+(define-read-only (is-delegated-to (delegate principal) (member principal))
+  (let ((delegation-info (map-get? delegations member)))
+    (match delegation-info
+      info (is-eq (get delegate-to info) (some delegate))
+      false))
 )
