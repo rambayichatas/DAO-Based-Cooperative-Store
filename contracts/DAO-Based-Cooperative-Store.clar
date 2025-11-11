@@ -21,6 +21,15 @@
 (define-constant err-invalid-delegation (err u110))
 (define-constant delegation-limit u10)
 
+(define-constant err-dividend-not-available (err u111))
+(define-constant err-below-minimum-activity (err u112))
+(define-constant minimum-activity-score u50)
+(define-constant dividend-period-blocks u4320)
+
+(define-data-var last-dividend-block uint u0)
+(define-data-var dividend-pool uint u0)
+(define-map dividend-claims principal uint)
+
 (define-data-var next-proposal-id uint u0)
 (define-data-var next-product-id uint u0)
 (define-data-var membership-fee uint u1000000)
@@ -369,4 +378,71 @@
     (match delegation-info
       info (is-eq (get delegate-to info) (some delegate))
       false))
+)
+
+(define-public (contribute-to-dividend-pool (amount uint))
+  (let ((caller tx-sender))
+    (asserts! (is-eq caller contract-owner) err-owner-only)
+    (try! (stx-transfer? amount caller (as-contract tx-sender)))
+    (var-set dividend-pool (+ (var-get dividend-pool) amount))
+    (ok true)
+  )
+)
+
+(define-public (claim-dividend)
+  (let (
+    (caller tx-sender)
+    (blocks-since-last (- stacks-block-height (var-get last-dividend-block)))
+    (member-score (calculate-member-score caller))
+    (dividend-amount (calculate-dividend-share caller))
+    (last-claim (default-to u0 (map-get? dividend-claims caller)))
+  )
+    (asserts! (default-to false (map-get? members caller)) err-not-member)
+    (asserts! (>= blocks-since-last dividend-period-blocks) err-dividend-not-available)
+    (asserts! (>= member-score minimum-activity-score) err-below-minimum-activity)
+    (asserts! (> dividend-amount u0) err-dividend-not-available)
+    (asserts! (not (is-eq last-claim (var-get last-dividend-block))) err-already-voted)
+    
+    (try! (as-contract (stx-transfer? dividend-amount tx-sender caller)))
+    (map-set dividend-claims caller (var-get last-dividend-block))
+    (var-set dividend-pool (- (var-get dividend-pool) dividend-amount))
+    (ok dividend-amount)
+  )
+)
+
+(define-public (reset-dividend-period)
+  (let ((blocks-since-last (- stacks-block-height (var-get last-dividend-block))))
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (>= blocks-since-last dividend-period-blocks) err-dividend-not-available)
+    (var-set last-dividend-block stacks-block-height)
+    (ok true)
+  )
+)
+
+(define-private (calculate-dividend-share (member principal))
+  (let (
+    (member-score (calculate-member-score member))
+    (pool-size (var-get dividend-pool))
+    (estimated-total-score u10000)
+  )
+    (if (>= member-score minimum-activity-score)
+      (/ (* pool-size member-score) estimated-total-score)
+      u0)
+  )
+)
+
+(define-read-only (get-dividend-pool)
+  (var-get dividend-pool)
+)
+
+(define-read-only (get-next-dividend-block)
+  (+ (var-get last-dividend-block) dividend-period-blocks)
+)
+
+(define-read-only (get-member-dividend-estimate (member principal))
+  (calculate-dividend-share member)
+)
+
+(define-read-only (has-claimed-dividend (member principal))
+  (is-eq (default-to u0 (map-get? dividend-claims member)) (var-get last-dividend-block))
 )
